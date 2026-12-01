@@ -10,3 +10,7 @@ PROJECT_SUMMARY.md
 Forbes_examples.txt
 claude_opener.txt
 Carnap-master/
+
+# Course material kept out of the public repo
+src/practice_midterm_export.test.ts
+src/__snapshots__/practice_midterm_export.test.ts.snap
