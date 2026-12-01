@@ -1,8 +1,8 @@
 import './style.css'
 import { el } from './el'
 import { parse_sentence } from './parser'
-import { generate_truth_table, TruthTableResult } from './truth_table'
-import { Sentence, letter_string, Letter } from './types'
+import { evaluate, generate_truth_table, TruthTableResult } from './truth_table'
+import { Sentence, letter_string, sentence_to_string, Letter } from './types'
 import {
   layoutFormula,
   FormulaLayout,
@@ -10,6 +10,7 @@ import {
   buildCellDependencies,
   CellDependencyMap,
   getTransitiveDependents,
+  isQuizToken,
 } from './formula_layout'
 import { sentence_to_html, letter_to_html, token_to_html } from './sentence_to_html'
 import { toPng } from 'html-to-image'
@@ -39,9 +40,6 @@ type AppState = {
   cellStatuses: Map<string, 'correct' | 'incorrect'>
   quizChecked: boolean
   answersRevealed: boolean
-  savedAnswersBeforeReveal: Map<string, 'T' | 'F'>
-  savedStatusesBeforeReveal: Map<string, 'correct' | 'incorrect'>
-  savedQuizCheckedBeforeReveal: boolean
 }
 
 const state: AppState = {
@@ -59,9 +57,6 @@ const state: AppState = {
   cellStatuses: new Map(),
   quizChecked: false,
   answersRevealed: false,
-  savedAnswersBeforeReveal: new Map(),
-  savedStatusesBeforeReveal: new Map(),
-  savedQuizCheckedBeforeReveal: false,
 }
 
 function resetQuizState() {
@@ -69,9 +64,6 @@ function resetQuizState() {
   state.cellStatuses.clear()
   state.quizChecked = false
   state.answersRevealed = false
-  state.savedAnswersBeforeReveal.clear()
-  state.savedStatusesBeforeReveal.clear()
-  state.savedQuizCheckedBeforeReveal = false
 }
 
 function invalidateTruthTableState() {
@@ -87,6 +79,30 @@ const app = (() => {
   if (!el) throw new Error('Missing #app element in document')
   return el
 })()
+
+// Layouts and quiz dependencies depend only on the generated table, so they
+// are computed once per table rather than on every render.
+type TableLayout = {
+  layouts: FormulaLayout[]
+  dependencies: CellDependencyMap
+  quizCellsPerRow: number
+}
+
+const tableLayouts = new WeakMap<TruthTableResult, TableLayout>()
+
+function getTableLayout(result: TruthTableResult): TableLayout {
+  let tableLayout = tableLayouts.get(result)
+  if (!tableLayout) {
+    const layouts = result.formulas.map(f => layoutFormula(f))
+    tableLayout = {
+      layouts,
+      dependencies: buildCellDependencies(layouts),
+      quizCellsPerRow: layouts.reduce((n, layout) => n + layout.tokens.filter(isQuizToken).length, 0),
+    }
+    tableLayouts.set(result, tableLayout)
+  }
+  return tableLayout
+}
 
 // Create assignment lookup from a row's assignment map
 function makeLookup(assignment: Map<string, boolean>): (l: Letter) => boolean {
@@ -178,9 +194,7 @@ function renderInputSection(): HTMLElement {
   clearBtn.addEventListener('click', () => {
     state.formulas = [{ text: '', parsed: null, error: null, warning: null }]
     state.batchText = ''
-    state.currentResult = null
-    state.outputError = null
-    resetQuizState()
+    invalidateTruthTableState()
     render()
   })
   header.appendChild(clearBtn)
@@ -196,6 +210,7 @@ function renderInputSection(): HTMLElement {
     textarea.value = state.batchText
     textarea.placeholder = 'Enter one formula per line, e.g.:\nA -> B\n~A v B\nA <-> B'
     textarea.rows = 6
+    textarea.setAttribute('aria-label', 'Batch formula input, one formula per line')
     textarea.addEventListener('input', (e) => {
       state.batchText = (e.target as HTMLTextAreaElement).value
     })
@@ -225,82 +240,71 @@ function renderInputSection(): HTMLElement {
   // Individual formula inputs (always shown)
   const inputsContainer = el('div', { class: 'formula-inputs' })
 
-    state.formulas.forEach((formula, index) => {
-      const row = el('div', { class: `formula-row${formula.error ? ' has-error' : ''}` })
+  state.formulas.forEach((_formula, index) => {
+    const row = el('div', {})
 
-      const input = document.createElement('input')
-      input.type = 'text'
-      input.value = formula.text
-      input.placeholder = `Formula ${index + 1} (e.g., A -> B)`
-      input.addEventListener('input', (e) => {
-        state.formulas[index].text = (e.target as HTMLInputElement).value
-        validateFormula(index)
-        renderFormulaRow(row, index)
-        updateGenerateButton()
-        clearTruthTable()
-      })
-
-      row.appendChild(input)
-
-      // Show parsed formula or error or warning
-      if (formula.error) {
-        row.appendChild(el('span', { class: 'error-msg' }, formula.error))
-      } else if (formula.parsed) {
-        const parsedSpan = el('span', { class: 'parsed-formula' })
-        parsedSpan.appendChild(sentence_to_html(formula.parsed))
-        row.appendChild(parsedSpan)
-        if (formula.warning) {
-          row.appendChild(el('span', { class: 'warning-msg' }, formula.warning))
-        }
-      }
-
-      if (state.formulas.length > 1) {
-        const removeBtn = document.createElement('button')
-        removeBtn.className = 'remove'
-        removeBtn.textContent = '\u00D7'
-        removeBtn.title = 'Remove formula'
-        removeBtn.addEventListener('click', () => {
-          state.formulas.splice(index, 1)
-          invalidateTruthTableState()
-          render()
-        })
-        row.appendChild(removeBtn)
-      }
-
-      inputsContainer.appendChild(row)
+    const input = document.createElement('input')
+    input.type = 'text'
+    input.value = state.formulas[index].text
+    input.placeholder = `Formula ${index + 1} (e.g., A -> B)`
+    input.setAttribute('aria-label', `Formula ${index + 1}`)
+    input.addEventListener('input', (e) => {
+      state.formulas[index].text = (e.target as HTMLInputElement).value
+      validateFormula(index)
+      renderFormulaRow(row, index)
+      updateGenerateButton()
+      updateCopyButton()
+      clearTruthTable()
     })
 
-    section.appendChild(inputsContainer)
+    row.appendChild(input)
 
-    // Add formula button
-    const addBtn = document.createElement('button')
-    addBtn.className = 'add'
-    addBtn.textContent = '+ Add Formula'
-    addBtn.style.marginTop = '0.5em'
-    addBtn.addEventListener('click', () => {
-      state.formulas.push({ text: '', parsed: null, error: null, warning: null })
-      render()
-    })
-    section.appendChild(addBtn)
+    // Row styling plus the parsed formula, error or warning
+    renderFormulaRow(row, index)
 
-    const nonEmptyTexts = state.formulas.filter(f => f.text.trim() !== '').map(f => f.text.trim())
-    if (nonEmptyTexts.length > 1) {
-      const copyBtn = document.createElement('button')
-      copyBtn.className = 'add'
-      copyBtn.textContent = 'Copy Formulae to Clipboard'
-      copyBtn.style.marginTop = '0.5em'
-      copyBtn.style.marginLeft = '0.5em'
-      copyBtn.addEventListener('click', () => {
-        navigator.clipboard.writeText(nonEmptyTexts.join('\n')).then(() => {
-          copyBtn.textContent = 'Copied!'
-          setTimeout(() => { copyBtn.textContent = 'Copy Formulae to Clipboard' }, 1500)
-        }).catch(() => {
-          copyBtn.textContent = 'Copy failed'
-          setTimeout(() => { copyBtn.textContent = 'Copy Formulae to Clipboard' }, 1500)
-        })
+    if (state.formulas.length > 1) {
+      const removeBtn = document.createElement('button')
+      removeBtn.className = 'remove'
+      removeBtn.textContent = '\u00D7'
+      removeBtn.title = 'Remove formula'
+      removeBtn.setAttribute('aria-label', `Remove formula ${index + 1}`)
+      removeBtn.addEventListener('click', () => {
+        state.formulas.splice(index, 1)
+        invalidateTruthTableState()
+        render()
       })
-      section.appendChild(copyBtn)
+      row.appendChild(removeBtn)
     }
+
+    inputsContainer.appendChild(row)
+  })
+
+  section.appendChild(inputsContainer)
+
+  // Add formula button
+  const addBtn = document.createElement('button')
+  addBtn.className = 'add'
+  addBtn.textContent = '+ Add Formula'
+  addBtn.style.marginTop = '0.5em'
+  addBtn.addEventListener('click', () => {
+    state.formulas.push({ text: '', parsed: null, error: null, warning: null })
+    render()
+  })
+  section.appendChild(addBtn)
+
+  // Copy button: shown once two or more formulas have text (see updateCopyButton)
+  const copyBtn = document.createElement('button')
+  copyBtn.className = 'add copy-formulas'
+  copyBtn.textContent = COPY_LABEL
+  copyBtn.style.marginTop = '0.5em'
+  copyBtn.style.marginLeft = '0.5em'
+  copyBtn.hidden = nonEmptyFormulaTexts().length < 2
+  copyBtn.addEventListener('click', async () => {
+    const copied = await copyText(nonEmptyFormulaTexts().join('\n'))
+    copyBtn.textContent = copied ? 'Copied!' : 'Copy failed'
+    setTimeout(() => { copyBtn.textContent = COPY_LABEL }, 1500)
+  })
+  section.appendChild(copyBtn)
 
   // Mode toggle (Calculator / Quiz)
   const modeContainer = el('div', { class: 'mode-toggle' })
@@ -308,10 +312,11 @@ function renderInputSection(): HTMLElement {
   const calculatorBtn = document.createElement('button')
   calculatorBtn.className = `mode-btn ${state.currentMode === 'calculator' ? 'active' : ''}`
   calculatorBtn.textContent = 'Calculator'
+  calculatorBtn.setAttribute('aria-pressed', String(state.currentMode === 'calculator'))
+  // Switching modes keeps the quiz answers; they are reset only with the table.
   calculatorBtn.addEventListener('click', () => {
     if (state.currentMode !== 'calculator') {
       state.currentMode = 'calculator'
-      resetQuizState()
       render()
     }
   })
@@ -320,10 +325,10 @@ function renderInputSection(): HTMLElement {
   const quizBtn = document.createElement('button')
   quizBtn.className = `mode-btn ${state.currentMode === 'quiz' ? 'active' : ''}`
   quizBtn.textContent = 'Quiz'
+  quizBtn.setAttribute('aria-pressed', String(state.currentMode === 'quiz'))
   quizBtn.addEventListener('click', () => {
     if (state.currentMode !== 'quiz') {
       state.currentMode = 'quiz'
-      resetQuizState()
       render()
     }
   })
@@ -357,6 +362,44 @@ function renderInputSection(): HTMLElement {
   section.appendChild(renderSyntaxHelp())
 
   return section
+}
+
+const COPY_LABEL = 'Copy Formulae to Clipboard'
+
+function nonEmptyFormulaTexts(): string[] {
+  return state.formulas.map(f => f.text.trim()).filter(text => text !== '')
+}
+
+function updateCopyButton() {
+  const btn = document.querySelector('button.copy-formulas') as HTMLButtonElement | null
+  if (btn) btn.hidden = nonEmptyFormulaTexts().length < 2
+}
+
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {
+    // Fall through to the legacy path below
+  }
+
+  // navigator.clipboard does not exist on plain-http pages, so fall back to
+  // the older selection-based copy.
+  const textarea = document.createElement('textarea')
+  textarea.value = text
+  textarea.style.position = 'fixed'
+  textarea.style.opacity = '0'
+  document.body.appendChild(textarea)
+  textarea.select()
+  try {
+    return document.execCommand('copy')
+  } catch {
+    return false
+  } finally {
+    textarea.remove()
+  }
 }
 
 function renderFormulaRow(row: HTMLElement, index: number) {
@@ -423,6 +466,7 @@ function renderConnectiveRefModal(): HTMLElement {
   const closeBtn = document.createElement('button')
   closeBtn.className = 'modal-close'
   closeBtn.innerHTML = '&times;'
+  closeBtn.setAttribute('aria-label', 'Close connective definitions')
   closeBtn.addEventListener('click', () => {
     state.showConnectiveRef = false
     state.connectiveRefPosition = null
@@ -552,6 +596,12 @@ function renderConnectiveCard(title: string, headers: string[], rows: string[][]
 }
 
 // Export functions
+
+// html-to-image shrinks any canvas above this many pixels per side
+const MAX_CANVAS_SIDE = 16384
+// Below this scale the text in the exported image is too small to read
+const MIN_EXPORT_SCALE = 0.5
+
 async function downloadAsImage() {
   const table = document.querySelector('table.truth-table') as HTMLElement
   if (!table) return
@@ -568,6 +618,11 @@ async function downloadAsImage() {
 
   // Clone the table into the wrapper
   const tableClone = table.cloneNode(true) as HTMLElement
+  // cloneNode drops dropdown selections, so carry the quiz answers across
+  const originalSelects = table.querySelectorAll('select')
+  tableClone.querySelectorAll('select').forEach((select, i) => {
+    select.value = originalSelects[i].value
+  })
   wrapper.appendChild(tableClone)
 
   // Add wrapper to body
@@ -577,9 +632,17 @@ async function downloadAsImage() {
     // Force reflow
     await new Promise(resolve => setTimeout(resolve, 50))
 
+    // Use 2x for sharpness, less when that would exceed the canvas limit
+    const { width, height } = wrapper.getBoundingClientRect()
+    const pixelRatio = Math.min(2, MAX_CANVAS_SIDE / Math.max(width, height))
+    if (pixelRatio < MIN_EXPORT_SCALE) {
+      alert('This table is too large to save as a single readable image. Try formulae with fewer atoms.')
+      return
+    }
+
     const dataUrl = await toPng(wrapper, {
       backgroundColor: '#ffffff',
-      pixelRatio: 2
+      pixelRatio
     })
 
     const link = document.createElement('a')
@@ -658,39 +721,20 @@ function renderOutputSection(): HTMLElement {
 function getQuizStats(): { total: number, filled: number, correct: number, incorrect: number } {
   if (!state.currentResult) return { total: 0, filled: 0, correct: 0, incorrect: 0 }
 
-  const layouts = state.currentResult.formulas.map(f => layoutFormula(f))
-  let total = 0
-  let filled = 0
+  // userAnswers and cellStatuses only ever hold cells of the current table
   let correct = 0
   let incorrect = 0
+  for (const status of state.cellStatuses.values()) {
+    if (status === 'correct') correct++
+    else incorrect++
+  }
 
-  state.currentResult.rows.forEach((_row, rowIdx) => {
-    // Skip rows not selected for quiz
-
-    layouts.forEach((layout, formulaIdx) => {
-      layout.tokens.forEach((token, tokenIdx) => {
-        if (token.type !== 'value') return
-        const isMain = token.isMain
-        // In quiz mode, always show quasi-columns
-        const effectiveShowQuasi = state.currentMode === 'quiz' ? true : state.showQuasiColumns
-        const showValue = effectiveShowQuasi || isMain
-        if (!showValue) return
-
-        // Check configuration options
-        const isAtomicLetter = token.subformula.tag === 'letter'
-        if (isAtomicLetter) return  // Always auto-fill atomics
-
-        const cellId = `${rowIdx}-${formulaIdx}-${tokenIdx}`
-        total++
-        if (state.userAnswers.has(cellId)) filled++
-        const cellStatus = state.cellStatuses.get(cellId)
-        if (cellStatus === 'correct') correct++
-        else if (cellStatus === 'incorrect') incorrect++
-      })
-    })
-  })
-
-  return { total, filled, correct, incorrect }
+  return {
+    total: state.currentResult.rows.length * getTableLayout(state.currentResult).quizCellsPerRow,
+    filled: state.userAnswers.size,
+    correct,
+    incorrect,
+  }
 }
 
 function renderQuizControls(): HTMLElement {
@@ -702,6 +746,7 @@ function renderQuizControls(): HTMLElement {
   const checkBtn = document.createElement('button')
   checkBtn.className = 'quiz-btn check'
   checkBtn.textContent = 'Check Answers'
+  checkBtn.disabled = state.answersRevealed
   checkBtn.addEventListener('click', checkAnswers)
   actions.appendChild(checkBtn)
 
@@ -751,98 +796,29 @@ function renderQuizControls(): HTMLElement {
 function checkAnswers() {
   if (!state.currentResult) return
 
+  const { rows } = state.currentResult
+  const { layouts } = getTableLayout(state.currentResult)
   state.cellStatuses.clear()
-  const layouts = state.currentResult.formulas.map(f => layoutFormula(f))
 
-  state.currentResult.rows.forEach((row, rowIdx) => {
-    // Skip rows not selected for quiz
+  // Unanswered cells are left unmarked
+  for (const [cellId, userAnswer] of state.userAnswers) {
+    const [rowIdx, formulaIdx, tokenIdx] = cellId.split('-').map(Number)
+    const token = layouts[formulaIdx].tokens[tokenIdx]
+    if (!isQuizToken(token)) continue
 
-    const lookup = makeLookup(row.assignment)
-
-    layouts.forEach((layout, formulaIdx) => {
-      const evaluatedValues = evaluateLayout(layout, lookup)
-      let valueIdx = 0
-
-      layout.tokens.forEach((token, tokenIdx) => {
-        if (token.type !== 'value') return
-
-        const evalResult = evaluatedValues[valueIdx++]
-        // In quiz mode, always show quasi-columns
-        const effectiveShowQuasi = state.currentMode === 'quiz' ? true : state.showQuasiColumns
-        const showValue = effectiveShowQuasi || evalResult.isMain
-        if (!showValue) return
-
-        // Check configuration options
-        const isAtomicLetter = token.subformula.tag === 'letter'
-        if (isAtomicLetter) return  // Always auto-fill atomics
-
-        const cellId = `${rowIdx}-${formulaIdx}-${tokenIdx}`
-        const userAnswer = state.userAnswers.get(cellId)
-
-        if (userAnswer === undefined) {
-          // Not filled - don't mark as correct or incorrect
-          return
-        }
-
-        const correctAnswer = evalResult.value
-        const isCorrect = (userAnswer === 'T') === correctAnswer
-        state.cellStatuses.set(cellId, isCorrect ? 'correct' : 'incorrect')
-      })
-    })
-  })
+    const correctAnswer = evaluate(makeLookup(rows[rowIdx].assignment), token.subformula)
+    state.cellStatuses.set(cellId, (userAnswer === 'T') === correctAnswer ? 'correct' : 'incorrect')
+  }
 
   state.quizChecked = true
   render()
 }
 
+// Revealing is only a view: it shows the computed values read-only and leaves
+// the student's own answers, statuses and score untouched.
 function toggleRevealAnswers() {
   if (!state.currentResult) return
-
-  if (state.answersRevealed) {
-    // Hide answers - restore saved state
-    state.userAnswers = new Map(state.savedAnswersBeforeReveal)
-    state.cellStatuses = new Map(state.savedStatusesBeforeReveal)
-    state.quizChecked = state.savedQuizCheckedBeforeReveal
-    state.answersRevealed = false
-    render()
-    return
-  }
-
-  // Reveal answers - save current state first
-  state.savedAnswersBeforeReveal = new Map(state.userAnswers)
-  state.savedStatusesBeforeReveal = new Map(state.cellStatuses)
-  state.savedQuizCheckedBeforeReveal = state.quizChecked
-
-  const layouts = state.currentResult.formulas.map(f => layoutFormula(f))
-
-  state.currentResult.rows.forEach((row, rowIdx) => {
-    const lookup = makeLookup(row.assignment)
-
-    layouts.forEach((layout, formulaIdx) => {
-      const evaluatedValues = evaluateLayout(layout, lookup)
-      let valueIdx = 0
-
-      layout.tokens.forEach((token, tokenIdx) => {
-        if (token.type !== 'value') return
-
-        const evalResult = evaluatedValues[valueIdx++]
-        // In quiz mode, always show quasi-columns
-        const effectiveShowQuasi = state.currentMode === 'quiz' ? true : state.showQuasiColumns
-        const showValue = effectiveShowQuasi || evalResult.isMain
-        if (!showValue) return
-
-        const isAtomicLetter = token.subformula.tag === 'letter'
-        if (isAtomicLetter) return  // Always auto-fill atomics
-
-        const cellId = `${rowIdx}-${formulaIdx}-${tokenIdx}`
-        state.userAnswers.set(cellId, evalResult.value ? 'T' : 'F')
-        state.cellStatuses.set(cellId, 'correct')
-      })
-    })
-  })
-
-  state.answersRevealed = true
-  state.quizChecked = true
+  state.answersRevealed = !state.answersRevealed
   render()
 }
 
@@ -851,8 +827,9 @@ function renderQuizCell(
   rowIdx: number,
   cellKey: string,
   dependencies: CellDependencyMap,
-  evalResult: { value: boolean, isMain: boolean },
-  classes: string[]
+  token: { subformula: Sentence, isMain: boolean },
+  classes: string[],
+  rerenderRow: () => void
 ): HTMLElement {
   const td = el('td', { class: classes.join(' ') })
   const cellStatus = state.cellStatuses.get(cellId)
@@ -862,9 +839,13 @@ function renderQuizCell(
   const select = document.createElement('select')
   const selectClasses = ['quiz-select']
   if (cellStatus) selectClasses.push(cellStatus)
-  if (evalResult.isMain) selectClasses.push('quiz-main')
+  if (token.isMain) selectClasses.push('quiz-main')
   select.className = selectClasses.join(' ')
   select.dataset.cellId = cellId
+  select.setAttribute(
+    'aria-label',
+    `Row ${rowIdx + 1}, ${sentence_to_string(token.subformula)}${cellStatus ? `, ${cellStatus}` : ''}`
+  )
 
   // Options: blank, T, F
   const options = [
@@ -904,11 +885,28 @@ function renderQuizCell(
       state.cellStatuses.delete(cellId)
     }
 
-    // Re-render to unlock dependent cells
-    render()
+    // Only this row can change, so rebuild it alone to unlock dependent cells
+    rerenderRow()
   })
 
-  td.appendChild(select)
+  const cell = el('span', { class: 'quiz-cell' })
+  cell.appendChild(select)
+  if (cellStatus) {
+    // A mark as well as a colour, so the result does not depend on colour vision
+    cell.appendChild(el('span', { class: `quiz-mark ${cellStatus}`, 'aria-hidden': 'true' },
+      cellStatus === 'correct' ? '\u2713' : '\u2717'))
+  }
+  td.appendChild(cell)
+  return td
+}
+
+function renderRevealedCell(
+  evalResult: { value: boolean, isMain: boolean },
+  classes: string[]
+): HTMLElement {
+  const td = el('td', { class: classes.join(' ') })
+  td.appendChild(el('span', { class: `quiz-revealed${evalResult.isMain ? ' quiz-main' : ''}` },
+    evalResult.value ? '\u22A4' : '\u22A5'))
   return td
 }
 
@@ -933,10 +931,7 @@ function renderTruthTable(result: TruthTableResult): HTMLElement {
   if (result.formulas.length > 1) classes.push('multi-formula')
   const table = el('table', { class: classes.join(' ') })
 
-  // Pre-compute layouts for all formulas
-  const layouts: FormulaLayout[] = result.formulas.map(f => layoutFormula(f))
-
-  const cellDependencies = buildCellDependencies(layouts)
+  const { layouts, dependencies: cellDependencies } = getTableLayout(result)
 
   // Header rows
   const thead = el('thead', {})
@@ -999,20 +994,30 @@ function renderTruthTable(result: TruthTableResult): HTMLElement {
 
   // Data rows
   const tbody = el('tbody', {})
-  result.rows.forEach((row, rowIdx) => {
+
+  const buildRow = (rowIdx: number): HTMLElement => {
+    const row = result.rows[rowIdx]
     // Row highlighting only in calculator mode
     const tr = el('tr', state.currentMode === 'calculator' && state.highlightedRows.has(rowIdx) ? { class: 'highlighted' } : {})
 
-    // Row click for highlighting only in calculator mode
+    // Highlight by click or keyboard, toggled in place without a re-render
     if (state.currentMode === 'calculator') {
-      tr.style.cursor = 'pointer'
-      tr.addEventListener('click', () => {
+      const toggleHighlight = () => {
         if (state.highlightedRows.has(rowIdx)) {
           state.highlightedRows.delete(rowIdx)
         } else {
           state.highlightedRows.add(rowIdx)
         }
-        render()
+        tr.classList.toggle('highlighted', state.highlightedRows.has(rowIdx))
+      }
+      tr.style.cursor = 'pointer'
+      tr.tabIndex = 0
+      tr.addEventListener('click', toggleHighlight)
+      tr.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter' || e.key === ' ') {
+          e.preventDefault()
+          toggleHighlight()
+        }
       })
     }
 
@@ -1042,52 +1047,61 @@ function renderTruthTable(result: TruthTableResult): HTMLElement {
         if (token.type === 'text') {
           // Empty cell for non-value tokens (parens, spaces)
           tr.appendChild(el('td', { class: cellClasses.join(' ') }, ''))
-        } else {
-          // Value cell
-          const evalResult = evaluatedValues[valueIdx++]
-          // Only show value if it's the main connective OR quasi-columns is on
+          return
+        }
+
+        const evalResult = evaluatedValues[valueIdx++]
+
+        if (state.currentMode !== 'quiz' || !isQuizToken(token)) {
+          // Calculator mode or atomic letter: show the computed value, but
+          // only for the main connective when quasi-columns are hidden
           const showValue = effectiveShowQuasi || evalResult.isMain
-          const cellId = `${rowIdx}-${formulaIdx}-${tokenIdx}`
+          const valueClass = evalResult.isMain ? 'val-main' : ''
+          tr.appendChild(el('td', { class: cellClasses.join(' ') },
+            showValue ? el('span', valueClass ? { class: valueClass } : {}, evalResult.value ? '\u22A4' : '\u22A5') : ''
+          ))
+          return
+        }
 
-          // Determine if this cell should be quizzable
-          const isQuizMode = state.currentMode === 'quiz'
-          const isAtomicLetter = token.type === 'value' && token.subformula.tag === 'letter'
-          const shouldQuiz = isQuizMode && showValue && !isAtomicLetter
+        if (state.answersRevealed) {
+          tr.appendChild(renderRevealedCell(evalResult, cellClasses))
+          return
+        }
 
-          // Check if dependencies are met (all prerequisite cells filled)
-          const cellKey = `${formulaIdx}-${tokenIdx}`
-          const deps = cellDependencies.get(cellKey) || []
-          const depsAreFilled = deps.every(depKey => {
-            const depCellId = `${rowIdx}-${depKey}`
-            return state.userAnswers.has(depCellId)
-          })
+        // Check if dependencies are met (all prerequisite cells filled)
+        const cellKey = `${formulaIdx}-${tokenIdx}`
+        const deps = cellDependencies.get(cellKey) || []
+        const depsAreFilled = deps.every(depKey => state.userAnswers.has(`${rowIdx}-${depKey}`))
 
-          if (!shouldQuiz) {
-            // Calculator mode or non-quizzable cell: show computed value
-            const valueClass = evalResult.isMain ? 'val-main' : ''
-            tr.appendChild(el('td', { class: cellClasses.join(' ') },
-              showValue ? el('span', valueClass ? { class: valueClass } : {}, evalResult.value ? '\u22A4' : '\u22A5') : ''
-            ))
-          } else if (!depsAreFilled) {
-            // Quiz mode but dependencies not met: show locked cell
-            tr.appendChild(renderLockedCell(evalResult, cellClasses))
-          } else {
-            // Quiz mode with dependencies met: show dropdown
-            tr.appendChild(renderQuizCell(
-              cellId,
-              rowIdx,
-              cellKey,
-              cellDependencies,
-              evalResult,
-              cellClasses
-            ))
-          }
+        if (!depsAreFilled) {
+          tr.appendChild(renderLockedCell(evalResult, cellClasses))
+        } else {
+          const cellId = `${rowIdx}-${cellKey}`
+          tr.appendChild(renderQuizCell(
+            cellId,
+            rowIdx,
+            cellKey,
+            cellDependencies,
+            token,
+            cellClasses,
+            () => rerenderRow(rowIdx, cellId)
+          ))
         }
       })
     })
 
-    tbody.appendChild(tr)
-  })
+    return tr
+  }
+
+  // Answering a quiz cell affects only its own row and the statistics
+  const rerenderRow = (rowIdx: number, focusCellId: string) => {
+    const newRow = buildRow(rowIdx)
+    tbody.children[rowIdx].replaceWith(newRow)
+    newRow.querySelector<HTMLSelectElement>(`select[data-cell-id="${focusCellId}"]`)?.focus()
+    document.querySelector('.quiz-controls')?.replaceWith(renderQuizControls())
+  }
+
+  result.rows.forEach((_row, rowIdx) => tbody.appendChild(buildRow(rowIdx)))
 
   table.appendChild(tbody)
   return table
@@ -1128,7 +1142,7 @@ function hasUnnecessaryOuterParens(text: string, parsed: Sentence): boolean {
       }
       // The outer parens wrap the whole formula
       // Only warn if it's a binary connective (those are the only valid wrapped formulas)
-      return parsed.tag !== 'letter' && parsed.tag !== 'negation' && parsed.tag !== 'value'
+      return parsed.tag !== 'letter' && parsed.tag !== 'negation'
     }
   }
   return false

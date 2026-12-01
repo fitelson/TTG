@@ -15,13 +15,34 @@ const connectives = {
   nand: ['|'],
 }
 
+export const SYNTAX_ERROR = 'Syntax error (not a wff).'
+export const GROUPING_ERROR = 'Explicit grouping required (use parentheses).'
+export const PARENS_ERROR = 'Parentheses only allowed around binary connectives.'
+export const NESTING_ERROR = 'Formula is too deeply nested.'
+
 const alt_strings = (strs: string[]): P.Parser<string> =>
   P.alt(...strs.map(s => P.string(s)))
 
 type BinaryBuilder = (left: Sentence, right: Sentence) => Sentence
 
+// A factor followed by any number of "operator factor" pairs
+type Operands = { first: Sentence, rest: [BinaryBuilder, Sentence][] }
+
 const SentenceLang = P.createLanguage({
-  Sentence: (r) => P.alt(r.Binary, r.Factor),
+  // The leading factor is parsed exactly once, which keeps parsing linear in
+  // the nesting depth (alternating "binary or factor" re-parsed it per level).
+  Operands: (r) => P.seqMap(
+    r.Factor,
+    P.seqMap(P.optWhitespace, r.BinaryOp, P.optWhitespace, r.Factor,
+      (_1, builder: BinaryBuilder, _2, s: Sentence): [BinaryBuilder, Sentence] => [builder, s]
+    ).many(),
+    (first: Sentence, rest): Operands => ({ first, rest })
+  ),
+
+  Sentence: (r) => r.Operands.chain(({ first, rest }: Operands) => {
+    if (rest.length > 1) return P.fail(GROUPING_ERROR)
+    return P.succeed(rest.length === 1 ? rest[0][0](first, rest[0][1]) : first)
+  }),
 
   Factor: (r) => P.alt(
     r.Not,
@@ -29,12 +50,19 @@ const SentenceLang = P.createLanguage({
     r.Letter
   ),
 
+  // Brackets must enclose exactly one binary connective, so "(A)", "(~A)" and
+  // "((A & B))" are not wffs. The check runs after the closing bracket so that
+  // a formula still being typed gets the generic message.
   Wrapped: (r) => P.alt(
-    P.seq(P.string('('), P.optWhitespace, r.Sentence, P.optWhitespace, P.string(')')),
-    P.seq(P.string('['), P.optWhitespace, r.Sentence, P.optWhitespace, P.string(']')),
-    P.seq(P.string('{'), P.optWhitespace, r.Sentence, P.optWhitespace, P.string('}'))
-  ).map(([_l, _lp, s, _rp, _r]) => s)
-   .assert(s => s.tag !== 'negation' && s.tag !== 'letter', 'Parentheses only allowed around binary connectives'),
+    ...[['(', ')'], ['[', ']'], ['{', '}']].map(([open, close]) =>
+      P.seqMap(P.string(open), P.optWhitespace, r.Operands, P.optWhitespace, P.string(close),
+        (_o, _1, operands: Operands) => operands)
+    )
+  ).chain(({ first, rest }: Operands) => {
+    if (rest.length === 0) return P.fail(PARENS_ERROR)
+    if (rest.length > 1) return P.fail(GROUPING_ERROR)
+    return P.succeed(rest[0][0](first, rest[0][1]))
+  }),
 
   Letter: () => P.regexp(/[A-Z]/)
     .map((id) => letter(id, 0)),
@@ -50,24 +78,24 @@ const SentenceLang = P.createLanguage({
     alt_strings(connectives.xor).result(xor as BinaryBuilder),
     alt_strings(connectives.nand).result(nand as BinaryBuilder),
   ),
-
-  Binary: (r) => r.Factor.chain((first: Sentence) =>
-    P.seq(P.optWhitespace, r.BinaryOp, P.optWhitespace, r.Factor)
-      .atLeast(1)
-      .assert((pairs) => pairs.length === 1, 'Explicit grouping required (use parentheses)')
-      .map(([[_1, builder, _2, second]]) => builder(first, second))
-  ),
 })
 
-
-function diagnoseError(parseResult: P.Result<Sentence>): string {
-  if (parseResult.status) return ''
-  return 'Syntax error (not a wff).'
+function diagnoseError(parseResult: P.Failure): string {
+  if (parseResult.expected.includes(GROUPING_ERROR)) return GROUPING_ERROR
+  if (parseResult.expected.includes(PARENS_ERROR)) return PARENS_ERROR
+  return SYNTAX_ERROR
 }
 
 export const parse_sentence = (input: string): Res<Sentence, string> => {
   const trimmed = input.trim()
-  const parsed = SentenceLang.Sentence.parse(trimmed)
+  let parsed: P.Result<Sentence>
+  try {
+    parsed = SentenceLang.Sentence.parse(trimmed)
+  } catch (error) {
+    // Thousands of nested connectives overflow the parser's call stack.
+    if (error instanceof RangeError) return [false, NESTING_ERROR]
+    throw error
+  }
   if (!parsed.status) {
     return [false, diagnoseError(parsed)]
   } else {

@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
-import { sentence, sentence_to_string, sentence_to_string_compact, letter_string } from './types'
+import { sentence, sentence_to_string, letter_string } from './types'
 
-const { letter, not, and, or, imp, iff, xor, nand, val } = sentence
+const { letter, not, and, or, imp, iff, xor, nand } = sentence
 
 describe('letter_string', () => {
   it('converts simple letter', () => {
@@ -55,37 +55,7 @@ describe('sentence_to_string', () => {
     expect(sentence_to_string(f)).toBe('(A & B) \u2192 C')
   })
 
-  it('converts value literals', () => {
-    expect(sentence_to_string(val(true))).toBe('\u22A4')
-    expect(sentence_to_string(val(false))).toBe('\u22A5')
-  })
-
   it('does not wrap negation in parens', () => {
     expect(sentence_to_string(not(not(letter('A'))))).toBe('~~A')
-  })
-})
-
-describe('sentence_to_string_compact', () => {
-  it('top-level binary has no parens', () => {
-    expect(sentence_to_string_compact(and(letter('A'), letter('B')))).toBe('A&B')
-  })
-
-  it('nested binary gets parens', () => {
-    const f = imp(and(letter('A'), letter('B')), letter('C'))
-    expect(sentence_to_string_compact(f)).toBe('(A&B)\u2192C')
-  })
-
-  it('converts value literals compactly', () => {
-    expect(sentence_to_string_compact(val(true))).toBe('T')
-    expect(sentence_to_string_compact(val(false))).toBe('F')
-  })
-
-  it('handles negation', () => {
-    expect(sentence_to_string_compact(not(letter('A')))).toBe('~A')
-  })
-
-  it('handles deeply nested', () => {
-    const f = or(imp(letter('A'), letter('B')), and(letter('C'), letter('D')))
-    expect(sentence_to_string_compact(f)).toBe('(A\u2192B)\u2228(C&D)')
   })
 })

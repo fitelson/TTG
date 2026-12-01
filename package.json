@@ -11,7 +11,8 @@
     "dev": "vite",
     "build": "tsc && vite build",
     "preview": "vite preview",
-    "test": "vitest run"
+    "test": "vitest run",
+    "deploy": "npm run build && rsync -av --exclude .DS_Store truthtable/ fitelson.org:/home/fitelson/www/www/truthtable/ && rsync -av --delete --exclude .DS_Store truthtable/assets/ fitelson.org:/home/fitelson/www/www/truthtable/assets/"
   },
   "devDependencies": {
     "@types/parsimmon": "^1.10.9",

@@ -37,14 +37,15 @@ npm run test      # run tests
 npm audit         # audit production and development dependencies
 ```
 
-The Vitest suite includes DOM-level regression coverage through jsdom for formula replacement/removal and quiz dependency state transitions.
+The Vitest suite includes DOM-level regression coverage through jsdom for formula replacement/removal, quiz dependencies, checking and revealing answers, the copy button, row highlighting, and PNG export.
 
 ## Deployment
 
 ```bash
-npm run build
-scp -r truthtable/* fitelson.org:/home/fitelson/www/www/truthtable/
+npm run deploy
 ```
+
+This builds the site, uploads `truthtable/` with rsync, and removes old hashed bundles from the server's `assets/` folder.
 
 ## Tech Stack
 

@@ -74,11 +74,6 @@ describe('evaluate', () => {
     expect(evaluate(assign({ A: false, B: true }), f)).toBe(true)
     expect(evaluate(assign({ A: false, B: false }), f)).toBe(true)
   })
-
-  it('evaluates value literal', () => {
-    expect(evaluate(assign({}), sentence.val(true))).toBe(true)
-    expect(evaluate(assign({}), sentence.val(false))).toBe(false)
-  })
 })
 
 describe('LetterSet', () => {
@@ -158,33 +153,32 @@ describe('generate_truth_table', () => {
     expect(result.rows.length).toBe(4) // 2^2
   })
 
-  it('generates 1 row for no variables', () => {
-    const f = sentence.val(true)
-    const result = generate_truth_table([f])
-    expect(result.rows.length).toBe(1)
-  })
-
-  it('has correct values for conjunction', () => {
-    const A = letter('A')
-    const B = letter('B')
-    const f = and(A, B)
-    const result = generate_truth_table([f])
-    // First row: A=T, B=T → T&T = T
-    expect(result.rows[0].values[0]).toBe(true)
-    // Second row: A=T, B=F → T&F = F
-    expect(result.rows[1].values[0]).toBe(false)
-    // Third row: A=F, B=T → F&T = F
-    expect(result.rows[2].values[0]).toBe(false)
-    // Fourth row: A=F, B=F → F&F = F
-    expect(result.rows[3].values[0]).toBe(false)
+  it('orders rows from all-true to all-false', () => {
+    const result = generate_truth_table([and(letter('A'), letter('B'))])
+    const rows = result.rows.map(row => [row.assignment.get('A'), row.assignment.get('B')])
+    expect(rows).toEqual([[true, true], [true, false], [false, true], [false, false]])
   })
 
   it('handles multiple formulas', () => {
     const A = letter('A')
     const B = letter('B')
-    const result = generate_truth_table([and(A, B), or(A, B)])
+    const C = letter('C')
+    const result = generate_truth_table([and(A, B), or(A, C)])
     expect(result.formulas.length).toBe(2)
-    expect(result.rows[0].values.length).toBe(2)
+    expect(result.letters.map(l => l.id)).toEqual(['A', 'B', 'C'])
+    expect(result.rows.length).toBe(8)
+  })
+
+  it('orders letters by code unit, independent of the locale', () => {
+    // In an Estonian locale, localeCompare sorts Z before T
+    const original = String.prototype.localeCompare
+    String.prototype.localeCompare = function (that: string) { return original.call(this, that, 'et') }
+    try {
+      const result = generate_truth_table([and(letter('Z'), letter('T'))])
+      expect(result.letters.map(l => l.id)).toEqual(['T', 'Z'])
+    } finally {
+      String.prototype.localeCompare = original
+    }
   })
 
   it('sorts letters alphabetically', () => {

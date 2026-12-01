@@ -1,10 +1,16 @@
-import { Sentence, Letter, letter_string } from './types'
+import { Sentence, Letter, letter_string, connective_symbols } from './types'
 import { evaluate } from './truth_table'
 
 // A token in the formula display
 export type FormulaToken =
   | { type: 'text', text: string }  // Just display text (parens, spaces)
   | { type: 'value', text: string, subformula: Sentence, isMain: boolean }  // Needs a truth value
+
+export type ValueToken = Extract<FormulaToken, { type: 'value' }>
+
+// A cell a quiz-taker must fill in: every value except an atomic letter.
+export const isQuizToken = (token: FormulaToken): token is ValueToken =>
+  token.type === 'value' && token.subformula.tag !== 'letter'
 
 export type FormulaLayout = {
   tokens: FormulaToken[]
@@ -32,15 +38,6 @@ export function getTransitiveDependents(
   return dependents
 }
 
-const binarySymbols: Record<string, string> = {
-  conjunction: '&',
-  disjunction: '\u2228',
-  conditional: '\u2192',
-  biconditional: '\u2194',
-  xor: '\u2295',
-  nand: '|',
-}
-
 // Generate layout tokens for a sentence
 export function layoutFormula(s: Sentence): FormulaLayout {
   const tokens: FormulaToken[] = []
@@ -59,33 +56,22 @@ export function layoutFormula(s: Sentence): FormulaLayout {
 
   function layout(s: Sentence, isMainConnective: boolean, isTopLevel: boolean): void {
     switch (s.tag) {
-      case 'value':
-        emitValue(s.value ? '\u22A4' : '\u22A5', s, isMainConnective)
-        break
-
       case 'letter':
         emitValue(letter_string(s), s, isMainConnective)
         break
 
       case 'negation':
-        emitValue('~', s, isMainConnective)
+        emitValue(connective_symbols.negation, s, isMainConnective)
         layout(s.sentence, false, false)
         break
 
-      case 'conjunction':
-      case 'disjunction':
-      case 'conditional':
-      case 'biconditional':
-      case 'xor':
-      case 'nand': {
-        const symbol = binarySymbols[s.tag]
+      default:
         if (!isTopLevel) emitText('(')
         layout(s.left, false, false)
-        emitValue(symbol, s, isMainConnective)
+        emitValue(connective_symbols[s.tag], s, isMainConnective)
         layout(s.right, false, false)
         if (!isTopLevel) emitText(')')
         break
-      }
     }
   }
 
@@ -99,7 +85,7 @@ export function evaluateLayout(
   assignment: (l: Letter) => boolean
 ): { text: string, value: boolean, isMain: boolean }[] {
   return layout.tokens
-    .filter((t): t is Extract<FormulaToken, { type: 'value' }> => t.type === 'value')
+    .filter((t): t is ValueToken => t.type === 'value')
     .map(t => ({
       text: t.text,
       value: evaluate(assignment, t.subformula),
@@ -110,15 +96,14 @@ export function evaluateLayout(
 // Get the direct non-atomic sub-formulas that a connective depends on.
 export function getSubformulaDependencies(s: Sentence): Sentence[] {
   switch (s.tag) {
-    case 'value':
     case 'letter':
       return []
     case 'negation':
-      return s.sentence.tag === 'letter' || s.sentence.tag === 'value' ? [] : [s.sentence]
+      return s.sentence.tag === 'letter' ? [] : [s.sentence]
     default: {
       const deps: Sentence[] = []
-      if (s.left.tag !== 'letter' && s.left.tag !== 'value') deps.push(s.left)
-      if (s.right.tag !== 'letter' && s.right.tag !== 'value') deps.push(s.right)
+      if (s.left.tag !== 'letter') deps.push(s.left)
+      if (s.right.tag !== 'letter') deps.push(s.right)
       return deps
     }
   }
@@ -131,9 +116,7 @@ export function buildCellDependencies(layouts: FormulaLayout[]): CellDependencyM
 
   layouts.forEach((layout, formulaIdx) => {
     layout.tokens.forEach((token, tokenIdx) => {
-      if (token.type !== 'value' || token.subformula.tag === 'letter' || token.subformula.tag === 'value') {
-        return
-      }
+      if (!isQuizToken(token)) return
 
       const deps = getSubformulaDependencies(token.subformula)
       const depCellKeys: string[] = []
