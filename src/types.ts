@@ -21,7 +21,7 @@ export const connective_symbols: Record<ConnectiveTag, string> = {
   conditional: '→',
   biconditional: '↔',
   xor: '⊕',
-  nand: '|',
+  nand: '↑',
 }
 
 // Sentence builders

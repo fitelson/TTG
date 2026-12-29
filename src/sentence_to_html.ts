@@ -25,7 +25,8 @@ export const sentence_to_html = (s: Sentence, wrap_in_math_element: boolean = tr
       const op = math_el('mo', {}, connective_symbols.negation)
       return math_el('mrow', {}, op, wrap(s.sentence, ['negation', 'letter']))
     } else {
-      const op = math_el('mo', {}, connective_symbols[s.tag])
+      // '↑' stretches to the height of its neighbors by default in MathML
+      const op = math_el('mo', { stretchy: 'false' }, connective_symbols[s.tag])
       // Always wrap binary subformulas in parens (only atoms and negations are excluded)
       return math_el('mrow', {},
         wrap(s.left, ['negation', 'letter']),

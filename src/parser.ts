@@ -12,7 +12,7 @@ const connectives = {
   conditional: ['->'],
   biconditional: ['<->'],
   xor: ['+'],
-  nand: ['|'],
+  nand: ['|', '↑'], // '↑' is how NAND is displayed, so it can be pasted back in
 }
 
 export const SYNTAX_ERROR = 'Syntax error (not a wff).'

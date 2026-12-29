@@ -47,7 +47,7 @@ describe('sentence_to_string', () => {
   })
 
   it('converts NAND', () => {
-    expect(sentence_to_string(nand(letter('A'), letter('B')))).toBe('A | B')
+    expect(sentence_to_string(nand(letter('A'), letter('B')))).toBe('A \u2191 B')
   })
 
   it('converts nested formula with sub-formula parens', () => {

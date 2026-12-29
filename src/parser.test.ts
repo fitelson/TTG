@@ -49,6 +49,12 @@ describe('parse_sentence', () => {
     if (ok) expect(result.tag).toBe('xor')
   })
 
+  it('parses NAND typed as the displayed up arrow', () => {
+    expect(parse_sentence('(A \u2191 B) \u2191 ~C')).toEqual(parse_sentence('(A | B) | ~C'))
+    expect(parse_sentence('A\u2191B')[0]).toBe(true)
+    expect(parse_sentence('A \u2191 B \u2191 C')).toEqual([false, GROUPING_ERROR])
+  })
+
   it('parses NAND', () => {
     const [ok, result] = parse_sentence('A | B')
     expect(ok).toBe(true)

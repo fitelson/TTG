@@ -20,7 +20,7 @@ A web-based truth table generator for propositional logic, designed for educatio
 - **Conditional:** `P -> Q`
 - **Biconditional:** `P <-> Q`
 - **XOR:** `P + Q`
-- **NAND:** `P | Q`
+- **NAND:** `P | Q` (displayed as `P ↑ Q`, which can also be typed or pasted)
 - **Grouping:** `()`, `[]`, or `{}`
 
 Chained binary connectives require explicit grouping (e.g., `(P v Q) v R`, not `P v Q v R`).
